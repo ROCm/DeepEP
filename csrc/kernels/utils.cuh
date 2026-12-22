@@ -907,6 +907,43 @@ __device__ __forceinline__ uint32_t elect_one_sync() {
 #endif
 }
 
+#ifdef USE_ROCM
+struct WorkgroupWarpBarrier {
+    int count;
+    int phase;
+};
+
+__device__ __forceinline__ void init_workgroup_warp_barrier(volatile WorkgroupWarpBarrier* barrier) {
+    barrier->count = 0;
+    barrier->phase = 0;
+}
+
+__device__ __forceinline__ void wait_workgroup_warp_barrier(volatile WorkgroupWarpBarrier* barrier,
+                                                            int expected_warps,
+                                                            bool is_warp_leader) {
+    syncwarp();
+    if (is_warp_leader) {
+        const int phase = barrier->phase;
+        __threadfence_block();
+        const int ticket = __hip_atomic_fetch_add(reinterpret_cast<int*>((void*)&barrier->count),
+                                                  1,
+                                                  __ATOMIC_ACQ_REL,
+                                                  __HIP_MEMORY_SCOPE_WORKGROUP);
+        if (ticket == expected_warps - 1) {
+            barrier->count = 0;
+            __threadfence_block();
+            barrier->phase = phase ^ 1;
+            __threadfence_block();
+        } else {
+            while (barrier->phase == phase)
+                __builtin_amdgcn_s_sleep(1);
+            __threadfence_block();
+        }
+    }
+    syncwarp();
+}
+#endif
+
 } // namespace deep_ep
 
 template <typename dtype_t>

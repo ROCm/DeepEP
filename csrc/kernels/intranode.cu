@@ -674,6 +674,14 @@ combine(dtype_t* recv_x, float* recv_topk_weights,
     auto bias_0_int4 = reinterpret_cast<const int4*>(bias_0);
     auto bias_1_int4 = reinterpret_cast<const int4*>(bias_1);
     auto recv_int4 = reinterpret_cast<int4*>(recv_x);
+#ifdef USE_ROCM
+    // Stands in for CUDA's per-rank `bar.sync`: a block-wide barrier would hold
+    // every rank's sends behind one rank's full queue, which can deadlock.
+    __shared__ volatile WorkgroupWarpBarrier send_barriers[kNumRanks];
+    if (thread_id < kNumRanks)
+        init_workgroup_warp_barrier(&send_barriers[thread_id]);
+    __syncthreads();
+#endif
     if (is_sender) {
         // Workers for sending
         // Several warps are responsible for a single rank
@@ -755,12 +763,8 @@ combine(dtype_t* recv_x, float* recv_topk_weights,
             current_channel_tail_idx += num_round_tokens;
 
             // Move tail index
-#if defined(USE_ROCM) 
-            if (num_threads_per_rank > kWarpSize){
-                __syncthreads();
-            }else{
-                syncwarp();
-            }
+#if defined(USE_ROCM)
+            wait_workgroup_warp_barrier(&send_barriers[send_rank_id], num_send_warps_per_rank, lane_id == 0);
 #else
             asm volatile("bar.sync %0, %1;" :: "r"(send_rank_id), "r"(num_threads_per_rank));
 #endif

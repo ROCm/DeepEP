@@ -269,6 +269,25 @@ def test_main(args: argparse.Namespace, num_sms: int, local_rank: int, num_ranks
         print('', flush=True)
 
 
+# noinspection PyShadowingNames
+def test_skewed_combine(local_rank: int, num_ranks: int, rank: int, buffer: deep_ep.Buffer):
+    # The first channel opens with a run of identical tokens (e.g. one-token prompts) sent only to
+    # the next rank, longer than two combine queues; its later tokens fill this rank's own queue
+    num_sms, num_tokens, hidden, num_topk, num_experts_per_rank, run = 20, 16384, 2048, 4, 8, 1024
+    num_experts = num_experts_per_rank * num_ranks
+    scores = torch.randn((num_tokens, num_experts), dtype=torch.float32, device='cuda').abs() + 1
+    topk_idx = torch.topk(scores, num_topk, dim=-1, sorted=False)[1].to(deep_ep.topk_idx_t)
+    topk_idx[:run] = torch.arange(num_topk, device='cuda') + (rank + 1) % num_ranks * num_experts_per_rank
+    num_tokens_per_rank, _, num_tokens_per_expert, is_token_in_rank, _ = buffer.get_dispatch_layout(topk_idx, num_experts)
+    x = torch.randn((num_tokens, hidden), dtype=torch.bfloat16, device='cuda')
+    recv_x, _, _, _, handle, _ = buffer.dispatch(x=x, num_tokens_per_rank=num_tokens_per_rank, is_token_in_rank=is_token_in_rank,
+                                                 num_tokens_per_expert=num_tokens_per_expert, config=deep_ep.Config(num_sms, 24, 256))
+    combined_x, _, _ = buffer.combine(x=recv_x, handle=handle, config=deep_ep.Config(num_sms, 10, 256))
+    assert torch.equal(combined_x, (x.float() * is_token_in_rank.sum(dim=1, keepdim=True)).to(torch.bfloat16))
+    if local_rank == 0:
+        print('[testing] Skewed combine passed', flush=True)
+
+
 # noinspection PyUnboundLocalVariable,PyShadowingNames
 def test_loop(local_rank: int, num_local_ranks: int, args: argparse.Namespace):
     rank, num_ranks, group = init_dist(local_rank, num_local_ranks)
@@ -292,6 +311,7 @@ def test_loop(local_rank: int, num_local_ranks: int, args: argparse.Namespace):
     else:
         num_sms = 24
 
+    test_skewed_combine(local_rank, num_ranks, rank, buffer)
     for i in (num_sms, ):
         test_main(args, i, local_rank, num_ranks, rank, buffer, group)
         if local_rank == 0:
