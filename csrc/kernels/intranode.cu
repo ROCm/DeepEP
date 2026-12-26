@@ -370,6 +370,10 @@ dispatch(int4* recv_x, float* recv_x_scales, int* recv_src_idx, int64_t* recv_to
             // Move tail index
             // NOTES: here all warps should share the same new tail
 #if defined(USE_ROCM) 
+            // NOTES: the tail store is relaxed, so every warp's payload writes must complete first
+            __atomic_signal_fence(__ATOMIC_SEQ_CST);
+            __builtin_amdgcn_s_waitcnt(0);
+            __atomic_signal_fence(__ATOMIC_SEQ_CST);
             if (num_threads_per_rank > kWarpSize){
                 __syncthreads();
             }else{
@@ -764,6 +768,10 @@ combine(dtype_t* recv_x, float* recv_topk_weights,
 
             // Move tail index
 #if defined(USE_ROCM)
+            // NOTES: the tail store is relaxed, so every warp's payload writes must complete first
+            __atomic_signal_fence(__ATOMIC_SEQ_CST);
+            __builtin_amdgcn_s_waitcnt(0);
+            __atomic_signal_fence(__ATOMIC_SEQ_CST);
             wait_workgroup_warp_barrier(&send_barriers[send_rank_id], num_send_warps_per_rank, lane_id == 0);
 #else
             asm volatile("bar.sync %0, %1;" :: "r"(send_rank_id), "r"(num_threads_per_rank));
